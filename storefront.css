@@ -164,7 +164,7 @@
 .catalog-refresh .product-card:focus-within { outline: 3px solid #146fa2; outline-offset: 2px; }
 .catalog-refresh .product-photo { height: auto; aspect-ratio: 1.13; border-radius: 0; }
 .catalog-refresh .product-photo .product-image-open { height: 100%; width: 100%; }
-.catalog-refresh .product-photo img { object-fit: contain; width: 100%; height: 100%; }
+.catalog-refresh .product-photo img { object-fit: cover; width: 100%; height: 100%; }
 .catalog-refresh .product-photo .product-tag { display: none; }
 .catalog-refresh .product-photo .quick-add { inset: auto 8px 8px auto; height: 39px; width: 39px; opacity: 1; border-radius: 50%; }
 .catalog-refresh .product-meta { padding: clamp(9px, 1.25vw, 18px); margin: 0; }
