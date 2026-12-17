@@ -363,7 +363,7 @@
   }
   function shippingMarkup(product) {
     const shipping = shippingFeeFor(product);
-    return `<p class="product-shipping">${shipping == null ? "Shipping included" : shipping === 0 ? "Free shipping" : `Shipping per unit: ${money(shipping)}`}</p>${product.fragile ? `<p class="product-shipping fragile-notice">Fragile item · extra handling cost applies. <a href="contact.html">Contact us</a> to enquire before ordering.</p>` : ""}`;
+    return `<p class="product-shipping">${shipping == null ? "Shipping included" : shipping === 0 ? "Free shipping" : `Shipping per unit: ${money(shipping)}`}</p>`;
   }
   function productCardMarkup(p) {
     const preorder = p.availability === "preorder";
@@ -561,7 +561,7 @@
         <input type="checkbox" data-cart-select="${itemKey}" aria-label="Select ${name}${options ? `, ${options}` : ""} for checkout" ${excludedCartItems.has(key) ? "" : "checked"}>
         ${image ? `<img src="${escapeAttr(image)}" alt="" width="72" height="72">` : ""}
         <div class="cart-page-item-copy"><h3>${name}</h3>${options ? `<small>${options}</small>` : ""}
-          ${product ? priceMarkup(product, selection) : ""}${product?.fragile ? `<small class="fragile-notice">Fragile item · extra handling cost applies. <a href="contact.html">Contact us</a> to enquire.</small>` : ""}${unavailable ? "<small>Unavailable</small>" : product.availability === "preorder" ? "<small>Pre-order</small>" : ""}
+          ${product ? priceMarkup(product, selection) : ""}${unavailable ? "<small>Unavailable</small>" : product.availability === "preorder" ? "<small>Pre-order</small>" : ""}
         </div>
         <div class="cart-page-item-actions"><div class="quantity">
           <button type="button" data-qty="${itemKey}" data-delta="-1" aria-label="Remove one ${name}" ${quantity <= 1 ? "disabled" : ""}>−</button>
