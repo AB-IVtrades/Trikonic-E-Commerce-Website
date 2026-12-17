@@ -20,14 +20,17 @@ Deno.serve(async (request) => {
     await rateLimit("checkout", user.id, 10, 60);
     const payload = await readJson(request);
     const setting = await fetch(
-      `${env.url}/rest/v1/site_settings?id=eq.1&select=maintenance_mode`,
+      `${env.url}/rest/v1/site_settings?id=eq.1&select=maintenance_mode,maintenance_starts_at`,
       { headers: env.headers },
     );
     if (!setting.ok) {
       throw new RequestError("Could not check storefront status.", 503);
     }
     const [store] = await setting.json();
-    if (store?.maintenance_mode && user.app_metadata?.store_role !== "admin") {
+    const maintenanceStartsAt = Date.parse(store?.maintenance_starts_at ?? "");
+    const storefrontClosed = store?.maintenance_mode &&
+      (!Number.isFinite(maintenanceStartsAt) || maintenanceStartsAt <= Date.now());
+    if (storefrontClosed && user.app_metadata?.store_role !== "admin") {
       throw new RequestError(
         "The store is temporarily closed. Please try again later.",
         409,
@@ -35,9 +38,7 @@ Deno.serve(async (request) => {
     }
     const checked = priceOrder(payload.items, await loadCatalog());
     const quoteChanged = payload.expectedAmount === undefined
-      ? checked.items.some((item) =>
-        item.quantity > 1 && Boolean(item.shippingTotal)
-      )
+      ? checked.items.some((item) => item.quantity > 1 && Boolean(item.shippingTotal))
       : payload.expectedAmount !== checked.amount;
     if (quoteChanged) {
       throw new RequestError(

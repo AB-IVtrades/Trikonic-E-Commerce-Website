@@ -1,7 +1,7 @@
 (() => {
   // The Google Sheet is the catalog source of truth. Never render bundled sample data first.
   let products = [];
-  const catalogImageVersion = "images-cb2b868a9b7939fa";
+  const catalogImageVersion = "images-a57dc2b449b479e5";
   let catalogState = "loading";
   const money = n => `GH₵${Number(n).toFixed(2)}`;
   const CART_KEY = "trikonic-cart-v1";
@@ -9,99 +9,41 @@
   const supabaseClient = window.supabase?.createClient && supabaseConfig.url && supabaseConfig.publishableKey
     ? window.supabase.createClient(supabaseConfig.url, supabaseConfig.publishableKey)
     : null;
+  const confirmedAccountKey = "trikonic-confirmed-account";
+  let confirmationReturn = new URLSearchParams(location.search).get("confirmation") === "complete";
+  let confirmedAccount = null;
+  if (confirmationReturn) {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(confirmedAccountKey));
+      if (typeof saved?.id === "string" && saved.id) confirmedAccount = saved;
+    } catch (_) {}
+  }
+
+  function matchesConfirmedAccount(session) {
+    return !confirmationReturn || Boolean(confirmedAccount && session?.user?.id === confirmedAccount.id);
+  }
+
+  function clearConfirmationReturn() {
+    if (!confirmationReturn) return;
+    confirmationReturn = false;
+    confirmedAccount = null;
+    try { sessionStorage.removeItem(confirmedAccountKey); } catch (_) {}
+    const url = new URL(location.href);
+    url.searchParams.delete("confirmation");
+    history.replaceState(history.state, "", url);
+  }
+
   let signedInUser = null;
   let passwordRecoveryMode = false;
   let resumeCheckoutAfterAuth = false;
-  const trackedOrder = new URLSearchParams(location.search).get("track") || "";
   const paymentReturned = new URLSearchParams(location.search).get("payment") === "return";
-  // A tab-scoped return location keeps checkout in the customer's original tab/page.
-  const paymentPageKey = "trikonic-payment-page";
-  function restorePaymentPage() {
-    if (!paymentReturned) return false;
-    try {
-      const saved = sessionStorage.getItem(paymentPageKey);
-      sessionStorage.removeItem(paymentPageKey);
-      if (!saved) return false;
-      const destination = new URL(saved, location.origin);
-      const allowed = ["/", "/index.html", "/cart.html", "/shop.html", "/categories.html", "/profile.html", "/ordering.html", "/about.html", "/contact.html"];
-      if (destination.origin !== location.origin || !allowed.includes(destination.pathname)) return false;
-      const current = new URL(location.href);
-      for (const key of ["payment", "reference", "trxref"]) {
-        if (current.searchParams.has(key)) destination.searchParams.set(key, current.searchParams.get(key));
-      }
-      if (destination.href === current.href) return false;
-      location.replace(destination.href);
-      return true;
-    } catch (_) { return false; }
-  }
-  if (restorePaymentPage()) return;
-  function dismissPaymentNoticeAfterReceipt(orderNumber) {
-    if (paymentVerificationComplete && returnedOrderNumber === orderNumber) $("#payment-return-notice")?.remove();
-  }
-  let verifiedAdminUserId = "";
-  let adminAccessReady = false, adminAccessVersion = 0;
-  let paymentVerificationRunning = false;
-  let paymentVerificationComplete = false;
-  let verifiedPaymentUserId = "";
-  let returnedOrderNumber = "";
-  const returnReference = new URLSearchParams(location.search).get("reference") || new URLSearchParams(location.search).get("trxref") || "";
-  function paymentNotice(title, message, state = "pending") {
-    let notice = $("#payment-return-notice");
-    if (!notice) {
-      notice = document.createElement("section"); notice.id = "payment-return-notice"; notice.className = "payment-return-notice";
-      notice.setAttribute("role", "status"); notice.setAttribute("aria-live", "polite");
-      notice.innerHTML = '<div><strong></strong><p></p></div><button type="button" class="button button-dark" id="payment-return-action">Check payment</button>';
-      document.body.appendChild(notice);
-      notice.querySelector("button").addEventListener("click", () => {
-        if (paymentVerificationComplete) { openAccount("signin", "tracking"); loadOrderHistory(); }
-        else if (!signedInUser) openAccount("signin");
-        else confirmReturnedPayment();
-      });
-    }
-    notice.dataset.state = state;
-    notice.querySelector("strong").textContent = title;
-    notice.querySelector("p").textContent = message;
-    const button = notice.querySelector("button");
-    button.disabled = paymentVerificationRunning;
-    button.textContent = paymentVerificationComplete ? "View order & receipt" : !signedInUser ? "Sign in to verify" : paymentVerificationRunning ? "Checking…" : "Check payment again";
-  }
-  async function confirmReturnedPayment() {
-    if (!paymentReturned || paymentVerificationRunning || paymentVerificationComplete) return;
-    if (!returnReference || !/^[A-Za-z0-9-]{8,120}$/.test(returnReference)) {
-      paymentNotice("Payment reference missing", "We cannot confirm payment from this link. Sign in to check your orders, or contact us.", "error"); return;
-    }
-    if (!signedInUser || !supabaseClient) {
-      paymentNotice("Sign in to verify your payment", "Please sign in to the account used for this order. A return link alone does not confirm payment."); return;
-    }
-    paymentVerificationRunning = true;
-    paymentNotice("Checking your payment", "Please wait while we verify your transaction securely with Paystack.");
-    const userId = signedInUser.id;
-    try {
-      const { data, error } = await supabaseClient.functions.invoke("verify-payment", { body: { reference: returnReference } });
-      if (signedInUser?.id !== userId) return;
-      if (error) {
-        let message = "We could not finish checking your payment. You can check again without paying again.";
-        if (error.context instanceof Response) { const result = await error.context.json().catch(() => ({})); message = result.error || message; }
-        throw new Error(message);
-      }
-      paymentVerificationRunning = false;
-      if (data?.status === "success") {
-        paymentVerificationComplete = true; verifiedPaymentUserId = userId; returnedOrderNumber = data.orderNumber;
-        paymentNotice("Payment successful", `Thank you. Paystack and Trikonic have confirmed ${money(data.amount)} for order ${data.orderNumber}. Your receipt is available in your account.`, "success");
-        const url = new URL(location.href); url.searchParams.delete("reference"); url.searchParams.delete("trxref"); url.searchParams.delete("payment"); history.replaceState(null, "", url.pathname + url.search + url.hash);
-        closeAccount(); await loadOrderHistory();
-      } else if (data?.status === "failed") paymentNotice("Payment was not completed", "Paystack has not confirmed a successful payment. Review your order before trying again.", "error");
-      else paymentNotice("Payment is still processing", "Paystack has not confirmed this payment yet. Wait a moment and check again. You do not need to pay again.");
-    } catch (error) {
-      paymentVerificationRunning = false;
-      paymentNotice("Payment could not be confirmed", error.message || "Please check again or contact us.", "error");
-    } finally {
-      paymentVerificationRunning = false;
-      if (signedInUser?.id !== userId) setTimeout(confirmReturnedPayment, 0);
-    }
-  }
+  const adminEmail = String(window.TRikonicAdminEmail || "").trim().toLowerCase();
   let manualMaintenance = false;
   let maintenanceLoaded = false;
+  let maintenanceStartsAt = 0;
+  let maintenanceTimer;
+  let maintenanceReadPending = false;
+  let maintenanceWriteVersion = 0;
   let cart = new Map();
   try {
     const storedCart = JSON.parse(localStorage.getItem(CART_KEY) || "[]");
@@ -145,22 +87,6 @@
     return Number.isSafeInteger(quantity) && quantity > 0 ? `${quantity} in stock` : "In stock";
   }
   function normalizeVariantOption(value) { return String(value ?? "").normalize("NFKC").trim().replace(/\s+/g, " ").toLocaleLowerCase(); }
-  function isHairProduct(product) { return /\bhair\b/i.test(String(product?.category || "")); }
-  function optionLabels(product) { return isHairProduct(product) ? { size: "Hair Length", variant: "Closure Size" } : { size: "Size", variant: "Option" }; }
-  function optionDescriptions(item) {
-    const labels = optionLabels(item.category ? item : products.find(product => product.id === item.id) || item);
-    return [item.color && `Colour: ${item.color}`, item.size && `${labels.size}: ${item.size}`, item.variant && `${labels.variant}: ${item.variant}`].filter(Boolean);
-  }
-  function normalizeHairLength(value) {
-    const text = normalizeVariantOption(value);
-    const match = text.match(/^(\d+(?:\.\d+)?)\s*(?:inches|inch|in|["″])?$/);
-    return match ? `${Number(match[1])}in` : text;
-  }
-  function normalizeClosureSize(value) {
-    const text = normalizeVariantOption(value);
-    const match = text.match(/^(\d+(?:\.\d+)?)\s*[x×*]\s*(\d+(?:\.\d+)?)(?:\s*closure)?$/);
-    return match ? `${Number(match[1])}x${Number(match[2])}` : text;
-  }
   function productVariantOptions(product) {
     if (product?.types?.length) return product.types;
     return [...new Set((product?.variantPrices || []).map(option => String(option.label || "").trim()).filter(Boolean))];
@@ -170,12 +96,7 @@
     const color = normalizeVariantOption(selection.color), size = normalizeVariantOption(selection.size);
     const find = (matchColor, matchSize) => prices.find(option => normalizeVariantOption(option.color) === matchColor && normalizeVariantOption(option.size) === matchSize);
     const variant = normalizeVariantOption(selection.variant);
-    // The existing Sheet API serializes two-part rules as color/size. For hair,
-    // those same two fields represent Hair Length | Closure Size.
-    const hairCombination = isHairProduct(product) && selection.size && selection.variant && prices.find(option =>
-      normalizeHairLength(option.color) === normalizeHairLength(selection.size) &&
-      normalizeClosureSize(option.size) === normalizeClosureSize(selection.variant));
-    const match = hairCombination || (color && size && find(color, size)) || (variant && prices.find(option => normalizeVariantOption(option.label) === variant)) || (color && find(color, "")) || (size && find("", size));
+    const match = (color && size && find(color, size)) || (variant && prices.find(option => normalizeVariantOption(option.label) === variant)) || (color && find(color, "")) || (size && find("", size));
     return Number(match?.price) || Number(product?.price) || 0;
   }
   function shippingFeeFor(product) {
@@ -200,11 +121,6 @@
     return onSale ? `<span class="sale-prices"><s>${money(regular)}</s><strong>${money(current)}</strong></span>` : `${prefix}<strong>${money(current)}</strong>`;
   }
   function productStartingPrice(product, includeShipping = true) {
-    if (isHairProduct(product)) {
-      const choices = values => values?.length ? values : [""];
-      const prices = choices(product.colors).flatMap(color => choices(product.sizes).flatMap(size => choices(productVariantOptions(product)).map(variant => priceFor(product, { color, size, variant }, includeShipping).current)));
-      return Math.min(...prices.filter(price => price > 0));
-    }
     const options = (product?.variantPrices || []).map(option => ({ color: option.color, size: option.size, variant: option.label }));
     const prices = [priceFor(product, {}, includeShipping).current, ...options.map(option => priceFor(product, option, includeShipping).current)].filter(price => price > 0);
     return Math.min(...prices);
@@ -230,10 +146,6 @@
   function selectedCartKeys() {
     return [...cart.keys()].filter(key => cart.get(key) > 0 && !excludedCartItems.has(key));
   }
-  function selectionPhoto(product, selection) {
-    const gallery = productGallery(product);
-    return gallery.colorPhotos.get(selection.color) || gallery.typePhotos.get(normalizeVariantOption(selection.variant)) || resolveProductImage(product.image);
-  }
   function cartOrderItems(keys) {
     return keys.map(key => {
       const product = productForCartKey(key);
@@ -244,7 +156,8 @@
       const quantity = cart.get(key);
       const shippingFee = shippingFeeFor(product);
       return {
-        id: product.id, name: product.name, category: product.category, image: selectionPhoto(product, selection), color, size, variant, availability: product.availability,
+        id: product.id, name: product.name, color, size, variant, availability: product.availability,
+        fragile: Boolean(product.fragile),
         flashSale: onSale, quantity, unitPrice: current, originalUnitPrice: regular,
         lineTotal: Math.round(current * 100) * quantity / 100,
         shippingTotal: shippingFee == null ? null : Math.round(shippingFee * 100) * quantity / 100
@@ -267,26 +180,15 @@
       url.searchParams.set("v", catalogImageVersion);
       return url.toString();
     }
-    if (/^https:\/\//i.test(image)) { try { const url = new URL(image); return !url.username && !url.password ? url.href : ""; } catch { return ""; } }
-    if (/^[a-z][a-z0-9+.-]*:|^\/\//i.test(image) || image.includes("\\")) return "";
+    if (/^(https?:\/\/|data:|blob:|\/)/i.test(image)) return image;
     const path = image.replace(/^\.\//, "");
     return path.includes("/") ? path : `images/${path}`;
-  }
-  function syncRequiredFields() {
-    document.querySelectorAll("label").forEach(label => {
-      const control = label.querySelector("input, select, textarea"), text = label.querySelector(".field-label");
-      if (!control || !text) return;
-      let mark = text.querySelector(".required-mark");
-      if (!mark) { mark = document.createElement("span"); mark.className = "required-mark"; mark.textContent = " *"; mark.setAttribute("aria-hidden", "true"); text.appendChild(mark); }
-      mark.hidden = !control.required;
-      control.setAttribute("aria-required", String(control.required));
-    });
   }
   let savedReceiptOrder = null;
   function renderCheckoutReceipt(items, target = "#checkout-receipt-items", totalTarget = "#checkout-total") {
     const { subtotal, shipping, total } = orderTotals(items);
     const rows = items.map(item => {
-      const options = optionDescriptions(item);
+      const options = [item.color && `Colour: ${item.color}`, item.size && `Size: ${item.size}`, item.variant && `Option: ${item.variant}`].filter(Boolean);
       return `<div class="receipt-line"><span>${item.quantity} × ${escapeHtml(item.name)}${options.length ? `<small class="variant-summary">${options.map(escapeHtml).join(" · ")}</small>` : ""}</span><strong>${money(item.lineTotal)}</strong></div>`;
     });
     rows.push(`<div class="receipt-line"><span>Items subtotal</span><strong>${money(subtotal)}</strong></div>`);
@@ -335,7 +237,7 @@
     order.items.forEach(item => {
       const availability = item.availability === "preorder" ? " (PRE-ORDER)" : item.availability === "out_of_stock" ? " (OUT OF STOCK)" : "";
       const sale = item.flashSale ? " (FLASH SALE)" : "";
-      const options = optionDescriptions(item).join(", ");
+      const options = [item.color && `Color: ${item.color}`, item.size && `Size: ${item.size}`, item.variant && `Option: ${item.variant}`].filter(Boolean).join(", ");
       write(`${item.quantity} x ${item.name}${options ? ` (${options})` : ""}${availability}${sale} - GHS ${(Number(item.lineTotal) || 0).toFixed(2)}`, 10, 8);
     });
     rule();
@@ -461,20 +363,17 @@
   }
   function shippingMarkup(product) {
     const shipping = shippingFeeFor(product);
-    return `<p class="product-shipping">${shipping == null ? "Shipping included" : shipping === 0 ? "Shipping: Free" : `Shipping per unit: ${money(shipping)}`}</p>`;
-  }
-  function productPurchaseMarkup(product, selection = {}) {
-    return priceMarkup(product, selection) + shippingMarkup(product);
+    return `<p class="product-shipping">${shipping == null ? "Shipping included" : shipping === 0 ? "Free shipping" : `Shipping per unit: ${money(shipping)}`}</p>${product.fragile ? `<p class="product-shipping fragile-notice">Fragile item · extra handling cost applies. <a href="contact.html">Contact us</a> to enquire before ordering.</p>` : ""}`;
   }
   function productCardMarkup(p) {
     const preorder = p.availability === "preorder";
     const outOfStock = p.availability === "out_of_stock";
     const availabilityLabel = preorder ? "PRE-ORDER" : outOfStock ? "OUT OF STOCK" : inStockLabel(p).toUpperCase();
-    const optionsLabel = [p.colors?.length && `${p.colors.length} colours`, p.sizes?.length && `${p.sizes.length} ${isHairProduct(p) ? "hair lengths" : "sizes"}`, isHairProduct(p) && productVariantOptions(p).length && `${productVariantOptions(p).length} closure sizes`].filter(Boolean).join(" · ");
-    const startPrice = productStartingPrice(p, false);
-    const regularPrice = priceFor(p).regular;
+    const optionsLabel = [p.colors?.length && `${p.colors.length} colours`, p.sizes?.length && `${p.sizes.length} sizes`].filter(Boolean).join(" · ");
+    const startPrice = productStartingPrice(p, !isCatalogRefresh);
+    const regularPrice = priceFor(p, {}, !isCatalogRefresh).regular;
     const price = p.flashSale && startPrice < regularPrice ? `<span class="sale-prices"><s>${money(regularPrice)}</s><strong>${money(startPrice)}</strong></span>` : `<strong>${money(startPrice)}</strong>`;
-    return `<article class="product-card"><div class="product-photo" style="--product-bg:${/^#[0-9a-f]{3}(?:[0-9a-f]{3})?$/i.test(p.color || "") ? p.color : "#eee"}"><button class="product-image-open" data-detail="${escapeAttr(p.id)}" aria-label="View details for ${escapeAttr(p.name)}"><img src="${escapeAttr(resolveProductImage(p.image))}" alt="${escapeAttr(p.name)}" loading="lazy"></button><span class="product-tag">${escapeHtml(p.tag || p.category)}</span>${p.flashSale ? '<span class="sale-ribbon">FLASH SALE</span>' : ""}<button class="quick-add ${outOfStock ? "unavailable" : ""}" data-detail="${escapeAttr(p.id)}" aria-label="View details for ${escapeAttr(p.name)}">→</button></div><div class="product-meta"><div><div class="product-overline"><span class="product-category">${escapeHtml(p.category)}</span><span class="availability-badge ${preorder ? "preorder" : outOfStock ? "out-of-stock" : "in-stock"}">${availabilityLabel}</span></div><h3><button class="product-title-open" data-detail="${escapeAttr(p.id)}">${escapeHtml(p.name)}</button></h3><div class="product-card-price">${price}</div>${isCatalogRefresh ? shippingMarkup(p) : ""}<p class="card-description">${escapeHtml(p.description)}</p>${optionsLabel ? `<small class="product-options-hint">Available in ${escapeHtml(optionsLabel)}</small>` : ""}</div></div></article>`;
+    return `<article class="product-card"><div class="product-photo" style="--product-bg:${p.color || "#eee"}"><button class="product-image-open" data-detail="${escapeAttr(p.id)}" aria-label="View details for ${escapeAttr(p.name)}"><img src="${escapeAttr(resolveProductImage(p.image))}" alt="${escapeAttr(p.name)}" loading="lazy"></button><span class="product-tag">${escapeHtml(p.tag || p.category)}</span>${p.flashSale ? '<span class="sale-ribbon">FLASH SALE</span>' : ""}<button class="quick-add ${outOfStock ? "unavailable" : ""}" data-detail="${escapeAttr(p.id)}" aria-label="View details for ${escapeAttr(p.name)}">→</button></div><div class="product-meta"><div><div class="product-overline"><span class="product-category">${escapeHtml(p.category)}</span><span class="availability-badge ${preorder ? "preorder" : outOfStock ? "out-of-stock" : "in-stock"}">${availabilityLabel}</span></div><h3><button class="product-title-open" data-detail="${escapeAttr(p.id)}">${escapeHtml(p.name)}</button></h3><div class="product-card-price">${price}</div>${isCatalogRefresh ? shippingMarkup(p) : ""}<p class="card-description">${escapeHtml(p.description)}</p>${optionsLabel ? `<small class="product-options-hint">Available in ${escapeHtml(optionsLabel)}</small>` : ""}</div></div></article>`;
   }
   function renderCategories() {
     const categoryRow = $("#categories");
@@ -654,13 +553,15 @@
       const name = escapeHtml(product?.name || "Unavailable product");
       const itemKey = escapeAttr(key);
       const unavailable = cartItemIsUnavailable(product, selection);
-      const options = (isHairProduct(product) ? optionDescriptions({ ...selection, category: product.category }) : [selection.color, selection.size, selection.variant].filter(Boolean)).map(escapeHtml).join(" · ");
-      const image = product && selectionPhoto(product, selection);
+      const options = [selection.color, selection.size, selection.variant].filter(Boolean).map(escapeHtml).join(" · ");
+      const gallery = product && productGallery(product);
+      const image = gallery && (gallery.colorPhotos.get(selection.color) ||
+        gallery.typePhotos.get(normalizeVariantOption(selection.variant)) || resolveProductImage(product.image));
       return `<article class="cart-page-item">
         <input type="checkbox" data-cart-select="${itemKey}" aria-label="Select ${name}${options ? `, ${options}` : ""} for checkout" ${excludedCartItems.has(key) ? "" : "checked"}>
         ${image ? `<img src="${escapeAttr(image)}" alt="" width="72" height="72">` : ""}
         <div class="cart-page-item-copy"><h3>${name}</h3>${options ? `<small>${options}</small>` : ""}
-          ${product ? priceMarkup(product, selection) : ""}${unavailable ? "<small>Unavailable</small>" : product.availability === "preorder" ? "<small>Pre-order</small>" : ""}
+          ${product ? priceMarkup(product, selection) : ""}${product?.fragile ? `<small class="fragile-notice">Fragile item · extra handling cost applies. <a href="contact.html">Contact us</a> to enquire.</small>` : ""}${unavailable ? "<small>Unavailable</small>" : product.availability === "preorder" ? "<small>Pre-order</small>" : ""}
         </div>
         <div class="cart-page-item-actions"><div class="quantity">
           <button type="button" data-qty="${itemKey}" data-delta="-1" aria-label="Remove one ${name}" ${quantity <= 1 ? "disabled" : ""}>−</button>
@@ -711,7 +612,7 @@
     const photos = new Set();
     const colorPhotos = new Map();
     const typePhotos = new Map();
-    const typeKeys = new Set(product.colors?.length ? [] : (product.types || []).map(normalizeVariantOption));
+    const typeKeys = new Set((product.types || []).map(normalizeVariantOption));
     const unlabeledPhotos = [];
     const colors = (product.colors || []).map(label => ({ label, name: normalizeSwatchName(label) }))
       .filter(color => color.name).sort((a, b) => b.name.length - a.name.length);
@@ -803,71 +704,28 @@
     const luminance = .2126 * rgb[0] + .7152 * rgb[1] + .0722 * rgb[2];
     return luminance < .38 ? "#ffffff" : "#0b2f4d";
   }
-  function resetDetailChoicePrompt() {
-    clearTimeout(resetDetailChoicePrompt.timer);
-    resetDetailChoicePrompt.token = (resetDetailChoicePrompt.token || 0) + 1;
-    ["#detail-color-group", "#detail-size-group", "#detail-variant-group"].forEach(selector => {
-      const group = $(selector);
-      group.getAnimations?.().forEach(animation => animation.cancel());
-      group.classList.remove("choice-required");
-    });
-  }
-  function missingDetailChoices() {
-    const matches = (options, value) => !options?.length || options.some(option => normalizeVariantOption(option) === normalizeVariantOption(value));
-    return [
-      ["#detail-color-group", detailProduct.colors, detailColor, "colour"],
-      ["#detail-size-group", detailProduct.sizes, detailSize, isHairProduct(detailProduct) ? "hair length" : "size"],
-      ["#detail-variant-group", productVariantOptions(detailProduct), detailVariant, isHairProduct(detailProduct) ? "closure size" : detailProduct.types?.length ? "type" : "option"]
-    ].filter(([, options, value]) => !matches(options, value));
-  }
-  function promptDetailChoices() {
-    resetDetailChoicePrompt();
-    const token = resetDetailChoicePrompt.token;
-    const missing = missingDetailChoices();
-    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    $("#detail-purchase-status").textContent = `Please choose ${missing.map(choice => choice[3]).join(" and ")} before adding to your bag.`;
-    missing.forEach(([selector]) => {
-      const group = $(selector);
-      group.classList.add("choice-required");
-      if (!reduced && group.animate) {
-        group.getAnimations?.().forEach(animation => animation.cancel());
-        group.animate([{transform:"translateX(0)"},{transform:"translateX(-5px)"},{transform:"translateX(5px)"},{transform:"translateX(-3px)"},{transform:"translateX(3px)"},{transform:"translateX(0)"}], {duration:360,easing:"ease-in-out"});
-      }
-    });
-    resetDetailChoicePrompt.timer = setTimeout(() => {
-      if (token === resetDetailChoicePrompt.token) resetDetailChoicePrompt();
-    }, 360);
-    const first = missing.length && $(missing[0][0]);
-    if (first) { first.scrollIntoView({behavior:reduced?"instant":"smooth",block:"center"}); first.querySelector("button")?.focus({preventScroll:true}); }
-  }
   function renderDetailOptions() {
     if (!detailProduct) return;
-    resetDetailChoicePrompt();
     $("#detail-color-group").hidden = !detailProduct.colors?.length;
     $("#detail-size-group").hidden = !detailProduct.sizes?.length;
     const variants = productVariantOptions(detailProduct);
     const hasTypes = detailProduct.types?.length > 0;
-    const labels = optionLabels(detailProduct);
-    $("#detail-size-group strong").textContent = labels.size + " *";
     $("#detail-variant-group").hidden = !variants.length;
-    $("#detail-variant-group strong").textContent = (isHairProduct(detailProduct) ? labels.variant : hasTypes ? "Type" : "Option") + " *";
+    $("#detail-variant-group strong").textContent = hasTypes ? "Type" : "Option";
     $("#detail-color-label").textContent = detailColor ? `Selected: ${detailColor}` : "Choose a colour";
-    $("#detail-size-label").textContent = detailSize ? `Selected: ${detailSize}` : `Choose ${isHairProduct(detailProduct) ? "hair length" : "a size"}`;
-    $("#detail-variant-label").textContent = detailVariant ? `Selected: ${detailVariant}` : isHairProduct(detailProduct) ? "Choose closure size" : hasTypes ? "Choose a type" : "Choose an option";
+    $("#detail-size-label").textContent = detailSize ? `Selected: ${detailSize}` : "Choose a size";
+    $("#detail-variant-label").textContent = detailVariant ? `Selected: ${detailVariant}` : hasTypes ? "Choose a type" : "Choose an option";
     $("#detail-colors").innerHTML = (detailProduct.colors || []).map(color => `<button type="button" class="detail-swatch ${color === detailColor ? "selected" : ""}" style="--swatch:${swatchFor(color)};--swatch-mark:${swatchMarkFor(color)}" data-detail-color="${escapeAttr(color)}" aria-label="${escapeAttr(color)}" aria-pressed="${color === detailColor}"><span class="visually-hidden">${escapeHtml(color)}</span></button>`).join("");
     $("#detail-sizes").innerHTML = (detailProduct.sizes || []).map(size => `<button type="button" class="detail-size ${size === detailSize ? "selected" : ""}" data-detail-size="${escapeAttr(size)}" aria-pressed="${size === detailSize}">${escapeHtml(size)}</button>`).join("");
     $("#detail-variants").innerHTML = variants.map(option => `<button type="button" class="detail-size ${option === detailVariant ? "selected" : ""}" data-detail-variant="${escapeAttr(option)}" aria-pressed="${option === detailVariant}">${escapeHtml(option)}</button>`).join("");
     const missingChoice = !cartSelectionIsValid(detailProduct, { color: detailColor, size: detailSize, variant: detailVariant });
     const unavailable = detailProduct.availability === "out_of_stock";
-    $("#detail-price").innerHTML = productPurchaseMarkup(detailProduct, { color: detailColor, size: detailSize, variant: detailVariant });
-    $("#detail-add").disabled = unavailable;
-    ["#detail-color-group", "#detail-size-group", "#detail-variant-group"].forEach(selector => {
-      if (!missingDetailChoices().some(choice => choice[0] === selector)) $(selector).classList.remove("choice-required");
-    });
-    $("#detail-purchase-status").textContent = missingChoice && !unavailable ? "Choose the available options to continue." : $("#detail-availability").textContent;
+    $("#detail-price").innerHTML = priceMarkup(detailProduct, { color: detailColor, size: detailSize, variant: detailVariant }, "", true);
+    $("#detail-add").disabled = unavailable || missingChoice;
+    const detailStatus = missingChoice && !unavailable ? "Choose the available options to continue." : $("#detail-availability").textContent;
+    $("#detail-purchase-status").innerHTML = `${escapeHtml(detailStatus)}${detailProduct.fragile ? '<br><span class="fragile-notice">Fragile item · extra handling cost applies. <a href="contact.html">Contact us</a> to enquire before ordering.</span>' : ""}`;
   }
   function openProductDetail(product) {
-    resetDetailChoicePrompt();
     if (!detailProduct) detailPageScrollY = window.scrollY;
     detailProduct = product;
     detailColor = "";
@@ -885,8 +743,8 @@
     const availability = product.availability === "preorder" ? "Available for pre-order" : product.availability === "out_of_stock" ? "Currently out of stock" : inStockLabel(product);
     $("#detail-availability").textContent = availability;
     $("#detail-availability").className = `detail-availability ${product.availability === "preorder" ? "preorder" : product.availability === "out_of_stock" ? "out-of-stock" : "in-stock"}`;
-    $("#detail-price").innerHTML = productPurchaseMarkup(product);
-    $("#detail-purchase-status").textContent = availability;
+    $("#detail-price").innerHTML = priceMarkup(product, {}, "", true);
+    $("#detail-purchase-status").innerHTML = `${escapeHtml(availability)}${product.fragile ? '<br><span class="fragile-notice">Fragile item · extra handling cost applies. <a href="contact.html">Contact us</a> to enquire before ordering.</span>' : ""}`;
     $("#detail-add").disabled = product.availability === "out_of_stock";
     $("#detail-add").innerHTML = product.availability === "out_of_stock" ? "Out of stock" : 'Add to bag <span>↗</span>';
     const specs = Array.isArray(product.specs) ? product.specs : [];
@@ -900,7 +758,6 @@
     detailBackdrop.querySelector(".product-detail-modal").scrollTop = 0;
   }
   function closeProductDetail() {
-    resetDetailChoicePrompt();
     if (!detailProduct) return;
     detailBackdrop.classList.remove("show");
     detailBackdrop.setAttribute("aria-hidden", "true");
@@ -920,7 +777,7 @@
     const button = event.target.closest("[data-detail-color]");
     if (!button) return;
     detailColor = button.dataset.detailColor;
-    showDetailPhoto(detailColorPhotos.get(detailColor) || resolveProductImage(detailProduct.image));
+    showDetailPhoto(detailColorPhotos.get(detailColor) || detailTypePhotos.get(normalizeVariantOption(detailVariant)) || resolveProductImage(detailProduct.image));
     renderDetailOptions();
     [...$("#detail-colors").querySelectorAll("[data-detail-color]")]
       .find(swatch => swatch.dataset.detailColor === detailColor)?.focus({ preventScroll: true });
@@ -930,15 +787,14 @@
     const button = event.target.closest("[data-detail-variant]");
     if (!button) return;
     detailVariant = button.dataset.detailVariant;
-    if (!detailProduct.colors?.length && detailProduct.types?.length) {
+    if (detailProduct.types?.length) {
       showDetailPhoto(detailTypePhotos.get(normalizeVariantOption(detailVariant)) || resolveProductImage(detailProduct.image));
     }
     renderDetailOptions();
     $("#detail-variants [aria-pressed='true']")?.focus({ preventScroll: true });
   });
   $("#detail-add").addEventListener("click", () => {
-    if (!detailProduct || detailProduct.availability === "out_of_stock") return;
-    if (!cartSelectionIsValid(detailProduct, { color: detailColor, size: detailSize, variant: detailVariant })) { promptDetailChoices(); return; }
+    if (!detailProduct || detailProduct.availability === "out_of_stock" || !cartSelectionIsValid(detailProduct, { color: detailColor, size: detailSize, variant: detailVariant })) return;
     addProductToCart(detailProduct, detailColor, detailSize, detailVariant);
     closeProductDetail();
   });
@@ -946,7 +802,6 @@
   let pendingVariantProduct = null;
   function fillVariantSelect(select, values, label) {
     select.required = values.length > 0;
-    syncRequiredFields();
     select.innerHTML = `<option value="">Choose ${label.toLowerCase()}</option>${values.map(value => `<option value="${escapeAttr(value)}">${escapeHtml(value)}</option>`).join("")}`;
   }
   function openVariantPicker(product) {
@@ -956,12 +811,10 @@
     $("#variant-size-field").hidden = !product.sizes?.length;
     $("#variant-option-field").hidden = !productVariantOptions(product).length;
     const hasTypes = product.types?.length > 0;
-    const labels = optionLabels(product);
-    $("#variant-size-field").firstChild.textContent = labels.size;
-    $("#variant-option-field").firstChild.textContent = isHairProduct(product) ? labels.variant : hasTypes ? "Type" : "Option";
+    $("#variant-option-field").firstChild.textContent = hasTypes ? "Type" : "Option";
     fillVariantSelect($("#variant-color"), product.colors || [], "colour");
-    fillVariantSelect($("#variant-size"), product.sizes || [], labels.size);
-    fillVariantSelect($("#variant-option"), productVariantOptions(product), isHairProduct(product) ? labels.variant : hasTypes ? "type" : "option");
+    fillVariantSelect($("#variant-size"), product.sizes || [], "size");
+    fillVariantSelect($("#variant-option"), productVariantOptions(product), hasTypes ? "type" : "option");
     $("#variant-status").textContent = "";
     updateVariantPickerPrice();
     variantBackdrop.classList.add("show");
@@ -1002,12 +855,6 @@
     closeVariantPicker();
   });
   document.addEventListener("click", e => {
-    const pageButton = e.target.closest("[data-product-page]");
-    if (pageButton && !pageButton.disabled) {
-      productPage = Number(pageButton.dataset.productPage); renderProducts(); writeCatalogUrl(true);
-      $("#shop")?.scrollIntoView({ behavior: "smooth", block: "start" });
-      $("#product-result-count")?.focus({ preventScroll: true }); return;
-    }
     const detail = e.target.closest("[data-detail]"); if (detail) { const product = products.find(p => p.id === detail.dataset.detail); if (product) openProductDetail(product); return; }
     const add = e.target.closest("[data-add]"); if (add) { const product = products.find(p => p.id === add.dataset.add); if (!product || product.availability === "out_of_stock") return; if (product.colors?.length || product.sizes?.length || productVariantOptions(product).length) openVariantPicker(product); else addProductToCart(product); }
     const filter = e.target.closest("[data-category]");
@@ -1053,77 +900,80 @@
   $("#receipt-download").addEventListener("click", () => { if (savedReceiptOrder) downloadReceiptPdf(savedReceiptOrder); });
   // Every storefront route uses the payment-enabled checkout. Keep this guard
   // so shared startup remains resilient if a page is intentionally simplified.
-  async function openPaystackCheckout(orderNumber, button, status) {
-    if (!supabaseClient || !signedInUser || button.disabled) return false;
-    const owner = signedInUser.id;
-    const original = button.innerHTML;
-    button.parentElement.querySelectorAll(".paystack-checkout-link").forEach(link => link.remove());
-    button.hidden = false; button.disabled = true; button.textContent = "Opening Paystack…";
-    status.textContent = "Preparing your secure payment link…";
-    const controller = new AbortController();
-    let timer;
-    try {
-      const request = supabaseClient.functions.invoke("initialize-paystack-payment", {
-        body: { orderNumber }, signal: controller.signal
-      });
-      const deadline = new Promise((_,reject) => {
-        timer = setTimeout(() => { controller.abort(); reject(new Error("Payment setup is taking longer than expected. Please try again.")); },20000);
-      });
-      const {data,error} = await Promise.race([request,deadline]);
-      if (owner !== signedInUser?.id) throw new Error("Your account changed. Please reopen your order.");
-      if (error) {
-        let reason = error.message;
-        try { const details = await Promise.race([error.context?.json(),deadline]); reason = details?.error || reason; } catch (_) {}
-        throw new Error(reason || "Payment could not start.");
-      }
-      let url;
-      try { url = new URL(data?.authorizationUrl); } catch (_) { throw new Error("A valid secure payment link was not returned. Please retry."); }
-      if (url.protocol !== "https:" || url.hostname !== "checkout.paystack.com" || url.username || url.password || url.port) throw new Error("A valid secure payment link was not returned. Please retry.");
-      try { sessionStorage.setItem(paymentPageKey, location.pathname + location.search + location.hash); } catch (_) {}
-      const link = document.createElement("a");
-      link.className = "button button-dark paystack-checkout-link";
-      link.href = url.href; link.target = "_self"; link.rel = "noreferrer";
-      link.textContent = "Open secure payment";
-      button.after(link); button.hidden = true;
-      status.textContent = "Your secure checkout is ready. If it hasn’t opened, select Open secure payment.";
-      // Keep a real, user-clickable link if a browser blocks the automatic handoff.
-      try { window.location.assign(url.href); } catch (_) {}
-      return true;
-    } catch (error) {
-      status.textContent = `${error.message || "Payment could not start."} Your order is saved. Retry here or pay from your order history; you do not need to create another order.`;
-      return false;
-    } finally {
-      clearTimeout(timer); button.disabled = false; button.innerHTML = original;
-    }
-  }
   async function startPaystackPayment() {
     if (!savedReceiptOrder || !supabaseClient) return false;
     const button = $("#pay-order-now"), status = $("#payment-start-status");
     if (!button || !status) return false;
-    return openPaystackCheckout(savedReceiptOrder.orderId,button,status);
+    button.disabled = true; button.textContent = "Opening Paystack…"; status.textContent = "Connecting to secure payment…";
+    try {
+      const { data, error } = await supabaseClient.functions.invoke("initialize-paystack-payment", { body: { orderNumber: savedReceiptOrder.orderId } });
+      if (error || !data?.authorizationUrl) throw new Error(data?.error || error?.message || "Payment could not start.");
+      window.location.assign(data.authorizationUrl);
+      return true;
+    } catch (error) {
+      button.disabled = false; button.innerHTML = 'Continue to secure payment <span>↗</span>';
+      status.textContent = `${error.message || "Payment could not start."} Your order is saved; use the button to retry or pay from your order history.`;
+      return false;
+    }
   }
   $("#pay-order-now")?.addEventListener("click", () => startPaystackPayment());
   const accountBackdrop = $("#account-backdrop");
-  const closeAccount = () => { accountBackdrop.classList.remove("show"); accountBackdrop.setAttribute("aria-hidden", "true"); document.body.classList.remove("no-scroll"); };
-  function isStoreAdmin() { return Boolean(signedInUser?.id && verifiedAdminUserId === signedInUser.id); }
-  async function refreshAdminAccess() {
-    const userId = signedInUser?.id, version = ++adminAccessVersion;
-    adminAccessReady = false;
-    verifiedAdminUserId = "";
-    if (!userId || !supabaseClient) { adminAccessReady = true; renderMaintenanceMode(); return; }
-    const { data, error } = await supabaseClient.rpc("is_store_admin");
-    if (version !== adminAccessVersion || signedInUser?.id !== userId) return;
-    adminAccessReady = true;
-    if (!error && data === true) verifiedAdminUserId = userId;
-    renderMaintenanceMode();
+  let accountPageScrollY = 0;
+  const closeAccount = () => {
+    if (!accountBackdrop.classList.contains("show")) return;
+    accountBackdrop.classList.remove("show");
+    accountBackdrop.setAttribute("aria-hidden", "true");
+    document.body.classList.remove("no-scroll", "account-modal-open");
+    document.body.style.removeProperty("--account-page-top");
+    window.scrollTo({ top: accountPageScrollY, behavior: "instant" });
+  };
+  function isStoreAdmin() { return Boolean(signedInUser?.email && adminEmail && signedInUser.email.trim().toLowerCase() === adminEmail); }
+  function storefrontIsClosed() {
+    return manualMaintenance && maintenanceStartsAt <= Date.now();
   }
-  function storefrontIsClosed() { return manualMaintenance; }
   const maintenanceControl = $("#admin-maintenance-control");
   const maintenanceStatus = $("#maintenance-status");
   const maintenanceToggle = $("#maintenance-toggle");
+  const maintenanceNotice = document.createElement("aside");
+  maintenanceNotice.className = "maintenance-notice";
+  maintenanceNotice.hidden = true;
+  const maintenanceMessage = document.createElement("span");
+  maintenanceMessage.setAttribute("role", "status");
+  const maintenanceCountdown = document.createElement("span");
+  maintenanceCountdown.setAttribute("role", "timer");
+  maintenanceCountdown.setAttribute("aria-label", "Time until maintenance");
+  maintenanceNotice.append(maintenanceMessage, maintenanceCountdown);
+  document.body.prepend(maintenanceNotice);
+
+  function renderMaintenanceCountdown() {
+    clearTimeout(maintenanceTimer);
+    const remaining = manualMaintenance ? maintenanceStartsAt - Date.now() : 0;
+    if (remaining <= 0) {
+      maintenanceNotice.hidden = true;
+      maintenanceMessage.textContent = "";
+      return;
+    }
+    const seconds = Math.ceil(remaining / 1000);
+    const display = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+    if (maintenanceCountdown.textContent !== display) maintenanceCountdown.textContent = display;
+    maintenanceNotice.hidden = false;
+    if (!maintenanceMessage.textContent) {
+      maintenanceMessage.textContent = "The site will go offline for brief maintenance in";
+    }
+    maintenanceTimer = setTimeout(renderMaintenanceMode, remaining % 1000 || 1000);
+  }
+
+  function applyMaintenanceSetting(setting) {
+    manualMaintenance = Boolean(setting?.maintenance_mode);
+    maintenanceStartsAt = Date.parse(setting?.maintenance_starts_at) || 0;
+    maintenanceLoaded = true;
+    renderMaintenanceMode();
+  }
+
   function renderMaintenanceMode() {
+    renderMaintenanceCountdown();
     const isAdmin = isStoreAdmin();
-    const showScreen = maintenanceLoaded && authReady && adminAccessReady && manualMaintenance && !isAdmin && !profilePage;
+    const showScreen = storefrontIsClosed() && !isAdmin && !profilePage;
     const screen = $("#maintenance-screen");
     if (showScreen && screen.hidden) {
       setMobileNav(false);
@@ -1134,41 +984,49 @@
     screen.hidden = !showScreen;
     screen.querySelector("p").textContent = "We’re updating the collection right now. Please check back soon.";
     document.body.classList.toggle("maintenance-active", showScreen);
-    if (isAdmin && !document.querySelector("#admin-dashboard-link")) {
-      const link = document.createElement("a"); link.id = "admin-dashboard-link"; link.href = "admin.html"; link.textContent = "Open admin dashboard"; link.className = "text-link";
-      document.querySelector("#account-dashboard")?.prepend(link);
-    }
-    if (document.querySelector("#admin-dashboard-link")) document.querySelector("#admin-dashboard-link").hidden = !isAdmin;
     if (!maintenanceControl) return;
     maintenanceControl.hidden = !isAdmin;
-    maintenanceStatus.textContent = !maintenanceLoaded ? "Checking storefront status…"
-      : manualMaintenance ? "Manual maintenance is on."
-      : "The storefront is open.";
+    if (!maintenanceToggle.disabled) {
+      const message = !maintenanceLoaded ? "Checking storefront status…"
+        : storefrontIsClosed() ? "Manual maintenance is on."
+        : manualMaintenance ? "Maintenance is scheduled. Turn it off to cancel."
+        : "The storefront is open.";
+      if (maintenanceStatus.textContent !== message) maintenanceStatus.textContent = message;
+    }
     maintenanceToggle.textContent = manualMaintenance ? "Turn off manual maintenance" : "Turn on manual maintenance";
     maintenanceToggle.setAttribute("aria-pressed", String(manualMaintenance));
   }
   async function loadMaintenanceMode() {
     if (!supabaseClient) { maintenanceLoaded = true; renderMaintenanceMode(); return; }
-    const { data, error } = await supabaseClient.from("site_settings").select("maintenance_mode").eq("id", 1).maybeSingle();
-    if (error) { console.warn("Could not load storefront maintenance setting.", error); maintenanceLoaded = true; renderMaintenanceMode(); return; }
-    manualMaintenance = Boolean(data?.maintenance_mode);
-    maintenanceLoaded = true;
-    renderMaintenanceMode();
+    if (maintenanceReadPending || maintenanceToggle?.disabled) return;
+    maintenanceReadPending = true;
+    const version = maintenanceWriteVersion;
+    try {
+      const { data, error } = await supabaseClient.from("site_settings")
+        .select("maintenance_mode,maintenance_starts_at").eq("id", 1).single();
+      if (version !== maintenanceWriteVersion) return;
+      if (error) throw error;
+      applyMaintenanceSetting(data);
+    } catch (error) {
+      console.warn("Could not load storefront maintenance setting.", error);
+    } finally {
+      maintenanceReadPending = false;
+    }
   }
   maintenanceToggle?.addEventListener("click", async () => {
     if (!isStoreAdmin() || !supabaseClient) return;
+    maintenanceWriteVersion++;
     maintenanceToggle.disabled = true;
     maintenanceStatus.textContent = "Saving storefront setting…";
     const nextMode = !manualMaintenance;
-    const { data, error } = await supabaseClient.from("site_settings").update({ maintenance_mode: nextMode }).eq("id", 1).select("maintenance_mode").single();
+    const { data, error } = await supabaseClient.from("site_settings").update({ maintenance_mode: nextMode }).eq("id", 1).select("maintenance_mode,maintenance_starts_at").single();
     maintenanceToggle.disabled = false;
     if (error || !data) {
       maintenanceStatus.textContent = "Could not update the storefront. Check admin access and try again.";
       console.error("Could not update maintenance mode.", error);
       return;
     }
-    manualMaintenance = Boolean(data.maintenance_mode);
-    renderMaintenanceMode();
+    applyMaintenanceSetting(data);
   });
   const profilePage = $("#profile-page");
   let orderView = "tracking";
@@ -1182,9 +1040,13 @@
   function openAccount(mode = "signin", view = "tracking") {
     setAuthMode(mode);
     selectOrderView(view);
+    if (!accountBackdrop.classList.contains("show")) {
+      accountPageScrollY = window.scrollY;
+      document.body.style.setProperty("--account-page-top", `-${accountPageScrollY}px`);
+    }
     accountBackdrop.classList.add("show");
     accountBackdrop.setAttribute("aria-hidden", "false");
-    document.body.classList.add("no-scroll");
+    document.body.classList.add("no-scroll", "account-modal-open");
     if (signedInUser && !passwordRecoveryMode) loadOrderHistory();
   }
 
@@ -1209,6 +1071,8 @@
     }
     $("#account-initial").hidden = !signedInUser;
     $("#account-open .account-icon").hidden = Boolean(signedInUser);
+    const removePhoto = $("#profile-photo-remove");
+    if (removePhoto) removePhoto.hidden = !signedInUser?.user_metadata?.profile_photo_version;
   }
 
   async function loadProfileAvatar(userId, version) {
@@ -1244,7 +1108,6 @@
         fields.email.value = signedInUser?.email || "";
         fields.phone.value = signedInUser?.user_metadata?.checkout_phone || "";
         $("#profile-password-form").reset();
-        $("#profile-devices").replaceChildren(); $("#profile-devices-pages").replaceChildren();
         profilePage.querySelectorAll(".form-status").forEach(status => { status.textContent = ""; });
       }
     }
@@ -1270,29 +1133,7 @@
     }
   }
 
-  let devicePage = 1;
-  function deviceDescription(agent = "") {
-    const system = /iPhone|iPod/i.test(agent) ? "iPhone" : /iPad/i.test(agent) ? "iPad" : /Android/i.test(agent) ? "Android" : /Windows/i.test(agent) ? "Windows" : /Macintosh|Mac OS/i.test(agent) ? "Mac" : /Linux/i.test(agent) ? "Linux" : "Device";
-    const browser = /Edg/i.test(agent) ? "Edge" : /Firefox|FxiOS/i.test(agent) ? "Firefox" : /Chrome|CriOS/i.test(agent) ? "Chrome" : /Safari/i.test(agent) ? "Safari" : "Browser";
-    return `${system} · ${browser}`;
-  }
-  async function loadDeviceSessions() {
-    const owner = signedInUser?.id; if (!owner) return;
-    const {data,error} = await supabaseClient.rpc("manage_own_sessions", {p_action:"list",p_page:devicePage});
-    if (owner !== signedInUser?.id) return;
-    if (error) throw new Error(error.message || "Could not load devices.");
-    $("#profile-devices").innerHTML = data.sessions.map(session => `<article class="profile-device"><div><strong>${escapeHtml(deviceDescription(session.user_agent || ""))}${session.is_current ? " · This device" : ""}</strong><small>Signed in: ${escapeHtml(new Date(session.created_at).toLocaleString())}</small>${session.updated_at ? `<small>Session updated: ${escapeHtml(new Date(session.updated_at).toLocaleString())}</small>` : ""}</div><button class="button button-dark" type="button" ${session.is_current ? 'data-signout-current="true"' : `data-revoke-session="${escapeAttr(session.id)}"`}>Sign out${session.is_current ? " this device" : ""}</button></article>`).join("") || "No active devices found.";
-    $("#profile-devices-pages").innerHTML = `<button type="button" class="profile-reset" data-device-page="${data.page-1}" ${data.page<=1?"disabled":""}>Previous</button><span>Page ${Number(data.page)}</span><button type="button" class="profile-reset" data-device-page="${data.page+1}" ${data.page*20>=data.total?"disabled":""}>Next</button>`;
-  }
   if (profilePage) {
-    $("#profile-devices-refresh").addEventListener("click",event=>runProfileAction(event.currentTarget,$("#profile-devices-status"),async()=>{devicePage=1;await loadDeviceSessions();return "Devices refreshed.";}));
-    $("#profile-devices-pages").addEventListener("click",event=>{const button=event.target.closest("[data-device-page]");if(!button||button.disabled)return;runProfileAction(button,$("#profile-devices-status"),async()=>{devicePage=Number(button.dataset.devicePage);await loadDeviceSessions();return "Devices refreshed.";});});
-    $("#profile-devices").addEventListener("click",event=>{
-      const button=event.target.closest("button");if(!button||button.disabled)return;
-      if(button.dataset.signoutCurrent){signOut($("#profile-devices-status"));return;}
-      if(!button.dataset.revokeSession||!confirm("Sign out this device? It will need to sign in again."))return;
-      runProfileAction(button,$("#profile-devices-status"),async()=>{const owner=signedInUser?.id;const {error}=await supabaseClient.rpc("manage_own_sessions",{p_action:"revoke",p_target:button.dataset.revokeSession});if(owner!==signedInUser?.id)return "";if(error)throw error;await loadDeviceSessions();return "Device signed out. Its access to private account data has ended.";});
-    });
     $("#profile-signin").addEventListener("click", () => openAccount("signin"));
     $("#profile-orders").addEventListener("click", () => openAccount("signin", "history"));
     $("#profile-signout").addEventListener("click", () => signOut($("#profile-details-status")));
@@ -1345,6 +1186,7 @@
       $("#profile-photo-editor").hidden = !editing;
       $("#profile-photo-preview").hidden = editing;
       $("#profile-photo-edit").hidden = editing;
+      $("#profile-photo-delete").hidden = editing;
       $("#photo-dialog-title").textContent = editing ? "Adjust your profile photo" : "Profile photo";
       document.body.style.setProperty("--photo-page-top", `-${photoScrollY}px`);
       document.body.classList.add("profile-photo-open");
@@ -1475,11 +1317,34 @@
         return "";
       }).finally(() => { photoClose.disabled = photoInput.disabled = false; });
     });
+    const photoDeleteButtons = [$("#profile-photo-remove"), $("#profile-photo-delete")];
+    photoDeleteButtons.forEach(button => button.addEventListener("click", () => {
+      if (!signedInUser || photoInput.disabled || photoSave.disabled) return;
+      const userId = signedInUser.id;
+      const status = photoDialog.open ? photoStatus : $("#profile-photo-status");
+      const controls = [photoInput, photoSave, photoClose, $("#profile-photo-edit"), ...photoDeleteButtons];
+      controls.forEach(control => { control.disabled = true; });
+      return runProfileAction(button, status, async () => {
+        const { error: removeError } = await supabaseClient.storage.from("profile-photos").remove([`${userId}/avatar`]);
+        if (removeError) throw removeError;
+        if (signedInUser?.id !== userId) return "";
+        const { data, error } = await supabaseClient.auth.updateUser({ data: { profile_photo_version: null } });
+        if (error) throw error;
+        if (signedInUser?.id !== userId) return "";
+        signedInUser = data.user;
+        avatarVersion = "";
+        if (avatarUrl) URL.revokeObjectURL(avatarUrl);
+        avatarUrl = "";
+        paintProfileAvatars();
+        if (photoDialog.open) photoDialog.close();
+        $("#profile-photo-status").textContent = "Profile photo deleted.";
+        return "Profile photo deleted.";
+      }).finally(() => { controls.forEach(control => { control.disabled = false; }); });
+    }));
   }
 
   function renderAccountState() {
     const showAuth = !signedInUser || passwordRecoveryMode;
-    if (!signedInUser) document.querySelectorAll(".paystack-checkout-link").forEach(link => { const button=link.previousElementSibling;if(button)button.hidden=false;link.remove(); });
     const modal = $("#account-backdrop .account-modal");
     modal.classList.toggle("account-auth-mode", showAuth);
     modal.setAttribute("aria-labelledby", showAuth ? "account-title" : "account-title-signed");
@@ -1536,13 +1401,7 @@
       if (data.length < pageSize) break;
     }
     accountOrders = orders;
-    const linkedNumber = trackedOrder || returnedOrderNumber;
-    const linkedOrder = linkedNumber && orders.find(order => order.order_number === linkedNumber);
-    if (linkedOrder) {
-      const linkedStatus = String(linkedOrder.status).trim().toLowerCase().replace(/[ _-]+/g, " ");
-      selectOrderView(["order delivered", "order cancelled", "delivered", "cancelled"].includes(linkedStatus) ? "history" : "tracking");
-    }
-    status.textContent = "";
+    status.textContent = paymentReturned ? "Paystack has returned you to Trikonic. Payment status updates after secure verification; refresh shortly if it still says pending." : "";
     renderOrders();
   }
 
@@ -1577,39 +1436,19 @@
           return `<li class="${done ? "complete" : ""} ${index === currentIndex ? "current" : ""}"><span class="progress-dot" aria-hidden="true"></span><span class="progress-copy"><strong>${escapeHtml(stage)}</strong>${when ? `<time>${escapeHtml(when)}</time>` : ""}</span></li>`;
         }).join("")}</ol>`;
       const latestEvent = events.length ? [...events].sort((a,b) => new Date(b.created_at) - new Date(a.created_at))[0] : null;
-      const details = lineItems.map(item => `<li><span>${Number(item.quantity) || 0} × ${escapeHtml(item.name || "Item")}${item.color || item.size || item.variant ? `<small class="cart-variant-summary">${optionDescriptions(item).map(escapeHtml).join(" · ")}</small>` : ""}</span><strong>${money(Number(item.lineTotal) || (Number(item.quantity) || 0) * (Number(item.unitPrice) || 0))}</strong></li>`).join("");
+      const details = lineItems.map(item => `<li><span>${Number(item.quantity) || 0} × ${escapeHtml(item.name || "Item")}${item.color || item.size || item.variant ? `<small class="cart-variant-summary">${[item.color && `Colour: ${item.color}`, item.size && `Size: ${item.size}`, item.variant && `Option: ${item.variant}`].filter(Boolean).map(escapeHtml).join(" · ")}</small>` : ""}</span><strong>${money(Number(item.lineTotal) || (Number(item.quantity) || 0) * (Number(item.unitPrice) || 0))}</strong></li>`).join("");
       const unpaid = order.payment_status !== "paid" && order.payment_status !== "not_required" && !isFinished(current);
-      const paymentLine = order.payment_status === "paid" ? `<p class="order-payment-state paid">Payment confirmed</p><button class="paid-receipt-button" type="button" data-receipt-order="${escapeAttr(order.order_number)}">Download payment receipt (PDF)</button>` : unpaid ? `<p class="order-payment-state">Payment pending · Shipping included</p><button class="pay-order-button" type="button" data-pay-order="${escapeAttr(order.order_number)}">Pay securely with Paystack</button>` : "";
-      return `<details class="order-card"${(trackedOrder === order.order_number || returnedOrderNumber === order.order_number) ? " open" : ""}><summary class="order-card-summary"><div class="order-card-head"><strong>${escapeHtml(order.order_number)}</strong><span class="order-status">${escapeHtml(current)}</span></div><p class="order-card-meta">${date} · ${money(order.estimated_total)}</p><p class="order-card-items">${summary || "Order details"}</p><span class="order-expand-label">${tracking ? "View order tracking" : "View order details"} <span aria-hidden="true">＋</span></span></summary><div class="order-card-details"><div class="tracking-heading"><span class="eyebrow">ORDER TRACKING</span><strong>${escapeHtml(current)}</strong></div>${timeline}<div class="tracking-items"><span class="eyebrow">YOUR ITEMS</span><ul>${details}</ul></div><p class="tracking-updated">${latestEvent ? `Last updated ${escapeHtml(formatStamp(latestEvent.created_at))}` : `Placed ${escapeHtml(date)}`}</p>${paymentLine}${order.payment_status === "paid" && ["Order Received", "Payment Made", "Order Placed"].includes(current) ? '<p class="order-preparation-state">Preparing your order</p>' : ""}${canCancel ? `<button class="cancel-order-button" type="button" data-cancel-order="${escapeAttr(order.order_number)}">Cancel this order</button><p class="cancel-order-note">Orders cannot be cancelled after they have shipped.</p>` : ""}</div></details>`;
+      const paymentLine = order.payment_status === "paid" ? '<p class="order-payment-state paid">Payment confirmed</p>' : unpaid ? `<p class="order-payment-state">Payment pending · Shipping included</p><button class="pay-order-button" type="button" data-pay-order="${escapeAttr(order.order_number)}">Pay securely with Paystack</button>` : "";
+      return `<details class="order-card"><summary class="order-card-summary"><div class="order-card-head"><strong>${escapeHtml(order.order_number)}</strong><span class="order-status">${escapeHtml(current)}</span></div><p class="order-card-meta">${date} · ${money(order.estimated_total)}</p><p class="order-card-items">${summary || "Order details"}</p><span class="order-expand-label">${tracking ? "View order tracking" : "View order details"} <span aria-hidden="true">＋</span></span></summary><div class="order-card-details"><div class="tracking-heading"><span class="eyebrow">ORDER TRACKING</span><strong>${escapeHtml(current)}</strong></div>${timeline}<div class="tracking-items"><span class="eyebrow">YOUR ITEMS</span><ul>${details}</ul></div><p class="tracking-updated">${latestEvent ? `Last updated ${escapeHtml(formatStamp(latestEvent.created_at))}` : `Placed ${escapeHtml(date)}`}</p>${paymentLine}${canCancel ? `<button class="cancel-order-button" type="button" data-cancel-order="${escapeAttr(order.order_number)}">Cancel this order</button><p class="cancel-order-note">Orders cannot be cancelled after they have shipped.</p>` : ""}</div></details>`;
     }).join("");
   }
   $("#order-history").addEventListener("click", async event => {
-    const receiptButton = event.target.closest("[data-receipt-order]");
-    if (receiptButton) {
-      event.preventDefault(); event.stopPropagation();
-      receiptButton.disabled = true; receiptButton.textContent = "Preparing receipt…";
-      try {
-        const { data: { session } } = await supabaseClient.auth.getSession();
-        if (!session) throw new Error("Please sign in again to download your receipt.");
-        const response = await fetch(`${supabaseConfig.url}/functions/v1/customer-receipt`, {
-          method: "POST",
-          headers: { apikey: supabaseConfig.publishableKey, Authorization: `Bearer ${session.access_token}`, "Content-Type": "application/json" },
-          body: JSON.stringify({ orderNumber: receiptButton.dataset.receiptOrder })
-        });
-        if (!response.ok) { const result = await response.json().catch(() => ({})); throw new Error(result.error || "Could not download your receipt. Please try again."); }
-        const url = URL.createObjectURL(await response.blob());
-        const link = document.createElement("a"); link.href = url; link.download = `Trikonic-${receiptButton.dataset.receiptOrder}-receipt.pdf`;
-        document.body.appendChild(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
-        dismissPaymentNoticeAfterReceipt(receiptButton.dataset.receiptOrder);
-        $("#orders-status").textContent = "Your payment receipt has been downloaded.";
-      } catch (error) { $("#orders-status").textContent = error.message || "Could not download your receipt."; }
-      finally { receiptButton.disabled = false; receiptButton.textContent = "Download payment receipt (PDF)"; }
-      return;
-    }
     const payButton = event.target.closest("[data-pay-order]");
     if (payButton) {
-      event.preventDefault(); event.stopPropagation();
-      await openPaystackCheckout(payButton.dataset.payOrder,payButton,$("#orders-status")); return;
+      event.preventDefault(); event.stopPropagation(); payButton.disabled = true; payButton.textContent = "Opening Paystack…";
+      const { data, error } = await supabaseClient.functions.invoke("initialize-paystack-payment", { body: { orderNumber: payButton.dataset.payOrder } });
+      if (error || !data?.authorizationUrl) { payButton.disabled = false; payButton.textContent = "Pay securely with Paystack"; $("#orders-status").textContent = data?.error || error?.message || "Payment could not start. Please try again."; return; }
+      window.location.assign(data.authorizationUrl); return;
     }
     const button = event.target.closest("[data-cancel-order]");
     if (!button) return;
@@ -1623,7 +1462,7 @@
     orderStatus.textContent = "";
     try {
       const { data, error } = await supabaseClient.functions.invoke("customer-cancel-order", {
-        body: { orderNumber }
+        body: { orderNumber, appsScriptEndpoint: window.TRikonicOrderEndpoint || "" }
       });
       if (error) throw error;
       if (!data?.ok) throw new Error(data?.error || "We couldn’t cancel this order. Please try again.");
@@ -1647,7 +1486,6 @@
     if (passwordField) passwordField.hidden = recovery;
     const passwordInput = $("#account-form [name=password]");
     passwordInput.required = !recovery;
-    if (nameField) nameField.querySelector("input").required = signup;
     passwordInput.autocomplete = updatePassword ? "new-password" : "current-password";
     if (passwordField?.firstChild) passwordField.firstChild.textContent = updatePassword ? "New password" : "Password";
     $("#account-title").innerHTML = signup ? "Create your <em>account.</em>" : recovery ? "Reset your <em>password.</em>" : updatePassword ? "Choose a <em>new password.</em>" : "Welcome to <em>Trikonic.</em>";
@@ -1659,7 +1497,6 @@
     $("#account-form").dataset.mode = mode;
     $("#account-status").textContent = "";
     $("#account-status").classList.remove("account-error");
-    syncRequiredFields();
   }
   const accountPopover = $("#account-popover");
   function setAccountPopover(open) {
@@ -1712,6 +1549,15 @@
     } finally { button.disabled = false; }
   }
   $("#account-resend-confirmation")?.addEventListener("click", () => sendAccountEmail("confirmation"));
+  let confirmationPromptShown = false;
+  function promptForConfirmedSignIn() {
+    if (confirmationPromptShown) return;
+    confirmationPromptShown = true;
+    openAccount("signin");
+    if (confirmedAccount?.email) $("#account-form [name=email]").value = confirmedAccount.email;
+    $("#account-status").textContent = "Your email is confirmed. Sign in with that email to continue.";
+  }
+
   $("#account-form").addEventListener("submit", async e => {
     e.preventDefault();
     const status = $("#account-status");
@@ -1745,8 +1591,19 @@
         } else if (data.session) { status.textContent = "Account created. You’re signed in."; }
         else { status.textContent = "We sent a confirmation link for your Trikonic Imports account. Check your inbox and spam folder to activate it."; }
       } else {
-        const { error } = await supabaseClient.auth.signInWithPassword({ email, password });
+        if (confirmationReturn && confirmedAccount?.email && email.toLowerCase() !== confirmedAccount.email.toLowerCase()) {
+          throw new Error("Use the email address you just confirmed.");
+        }
+        const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
         if (error) throw error;
+        if (confirmationReturn && confirmedAccount && data?.user?.id !== confirmedAccount.id) {
+          throw new Error("Use the account you just confirmed.");
+        }
+        if (confirmationReturn && !confirmedAccount && data?.user?.id) {
+          // Without the tab marker, only an explicit password sign-in may restore an account.
+          clearConfirmationReturn();
+          signedInUser = data.user;
+        }
         status.textContent = "Signed in.";
         renderAccountState();
         setTimeout(loadOrderHistory, 0);
@@ -1758,68 +1615,23 @@
       status.classList.add("account-error");
     } finally { submit.disabled = false; }
   });
-  let checkingSession = false;
-  let authStateVersion = 0;
-  async function checkDeviceSession() {
-    if (!supabaseClient || checkingSession || document.visibilityState === "hidden") return;
-    checkingSession = true;
-    try {
-      const {data:{session}} = await supabaseClient.auth.getSession();
-      if (!session) return;
-      const {data,error} = await supabaseClient.rpc("is_current_session_active");
-      if (error || (await supabaseClient.auth.getSession()).data.session?.access_token !== session.access_token) return;
-      if (data === false) {
-        signedInUser=null; accountOrders=[]; authReady=true; renderAccountState();
-        await supabaseClient.auth.signOut({scope:"local"});
-      } else if (data === true && !signedInUser && authReady) {
-        await applyAuthState("SIGNED_IN",session,++authStateVersion);
-      }
-    } catch (_) {} finally { checkingSession=false; }
-  }
-  window.addEventListener("focus",checkDeviceSession);
-  window.addEventListener("pageshow",event=>{
-    if (!event.persisted || !supabaseClient) { checkDeviceSession(); return; }
-    const version=++authStateVersion;
-    authReady=false; signedInUser=null; accountOrders=[]; renderAccountState();
-    setTimeout(async()=>{
-      try { const {data,error}=await supabaseClient.auth.getSession(); if(error)throw error; await applyAuthState("PAGE_RESTORED",data.session,version); }
-      catch (_) { if(version===authStateVersion){authReady=true;renderAccountState();} }
-    },0);
-  });
-  document.addEventListener("visibilitychange",checkDeviceSession);
-  setInterval(checkDeviceSession,60000);
   async function signOut(status) {
     if (!supabaseClient) return;
-    const { error } = await supabaseClient.auth.signOut({ scope: "local" });
+    const { error } = await supabaseClient.auth.signOut();
     if (error) status.textContent = "Could not sign out. Please try again.";
-    else { signedInUser = null; renderAccountState(); setAuthMode("signin"); }
+    else { clearConfirmationReturn(); signedInUser = null; renderAccountState(); setAuthMode("signin"); }
   }
   $("#account-signout").addEventListener("click", () => signOut($("#orders-status")));
-  async function applyAuthState(event, session, version) {
-    if (version !== authStateVersion) return;
-    if (session) {
-      try {
-        const {data,error} = await supabaseClient.rpc("is_current_session_active");
-        if (version !== authStateVersion) return;
-        if (error || typeof data !== "boolean") throw new Error("Session verification unavailable");
-        if (!data) {
-          authReady=true; signedInUser=null; renderAccountState();
-          await supabaseClient.auth.signOut({scope:"local"});
-          return;
-        }
-      } catch (_) {
-        if (version !== authStateVersion) return;
-        authReady=true; signedInUser=null; renderAccountState();
-        $("#account-status").textContent="We couldn’t verify your sign-in. Please refresh and try again.";
+  if (supabaseClient) {
+    supabaseClient.auth.onAuthStateChange((event, session) => {
+      authReady = true;
+      if (!matchesConfirmedAccount(session)) {
+        signedInUser = null;
+        renderAccountState();
+        promptForConfirmedSignIn();
         return;
       }
-    }
-    if (version !== authStateVersion) return;
-    authReady=true; signedInUser=session?.user || null;
-      if (verifiedPaymentUserId !== signedInUser?.id) { paymentVerificationComplete = false; verifiedPaymentUserId = ""; returnedOrderNumber = ""; }
-      if (verifiedAdminUserId !== signedInUser?.id) verifiedAdminUserId = "";
-      setTimeout(refreshAdminAccess, 0);
-      if (paymentReturned && !passwordRecoveryMode) setTimeout(confirmReturnedPayment, 0);
+      signedInUser = session?.user || null;
       if (event === "PASSWORD_RECOVERY") {
         passwordRecoveryMode = true;
         renderAccountState();
@@ -1833,20 +1645,22 @@
         closeAccount();
         openCheckout();
       }
-  }
-  if (supabaseClient) {
-    supabaseClient.auth.onAuthStateChange((event, session) => {
-      const version=++authStateVersion;
-      // Never paint a cached account until its server session has been checked.
-      authReady=false; adminAccessReady=false; ++adminAccessVersion; signedInUser=null; accountOrders=[];
-      renderAccountState();
-      setTimeout(()=>applyAuthState(event,session,version),0);
     });
   }
   renderAccountState(); setAuthMode("signup");
-  if (trackedOrder || paymentReturned) openAccount("signin");
-  if (paymentReturned) setTimeout(confirmReturnedPayment, 0);
   loadMaintenanceMode();
+  if (supabaseClient) {
+    supabaseClient.channel("storefront-maintenance")
+      .on("postgres_changes", { event: "UPDATE", schema: "public", table: "site_settings" }, loadMaintenanceMode)
+      .subscribe(status => { if (status === "SUBSCRIBED") loadMaintenanceMode(); });
+    setInterval(() => { if (!document.hidden) loadMaintenanceMode(); }, 15000);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) {
+        renderMaintenanceMode();
+        loadMaintenanceMode();
+      }
+    });
+  }
   document.addEventListener("keydown", e => { if (e.key === "Escape") { setMobileNav(false); closeModal(); closeAccount(); closeVariantPicker(); closeProductDetail(); closeContactForm(); setAccountPopover(false); } });
   $("#year").textContent = new Date().getFullYear();
 
@@ -1873,14 +1687,27 @@
     contactBackdrop.addEventListener("click", event => { if (event.target === contactBackdrop) closeContactForm(); });
     const contactMessage = $("#contact-inquiry-form [name='message']");
     contactMessage.addEventListener("input", () => { $("#contact-message-count").textContent = `${contactMessage.value.length}/500 characters`; });
-    document.querySelectorAll('[data-contact-topic="general"]').forEach(link => {
+    const contactSubjects = new Map([
+      ["general", "General enquiry"],
+      ["order", "Order help"],
+      ["account", "Account support"]
+    ]);
+    const contactSubject = $("#contact-inquiry-form [name='subject']");
+    function openContactTopic(topic) {
+      const subject = contactSubjects.get(topic);
+      if (subject && !contactBackdrop.classList.contains("show")) contactSubject.value = subject;
+      openContactForm();
+    }
+    document.querySelectorAll("[data-contact-topic]").forEach(link => {
       link.addEventListener("click", event => {
         if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
-        openContactForm();
+        openContactTopic(link.dataset.contactTopic);
       });
     });
-    if (location.hash === "#contact-form") openContactForm();
+    if (location.hash === "#contact-form") {
+      openContactTopic(new URLSearchParams(location.search).get("topic"));
+    }
     $("#contact-inquiry-form").addEventListener("submit", async event => {
       event.preventDefault();
       const form = event.currentTarget;
@@ -1927,6 +1754,7 @@
     }
     const { shipping, total } = orderTotals(items);
     const order = { orderId: `TRK-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`, createdAt: new Date().toISOString(), customer: { name: form.get("name"), contact: form.get("contact"), location: form.get("location"), notes: form.get("notes") }, items, shippingTotal: items.some(item => item.shippingTotal != null) ? shipping : null, estimatedTotal: total, currency: "GHS" };
+    const endpoint = window.TRikonicOrderEndpoint || "";
     submit.disabled = true; submit.textContent = "Sending…"; status.textContent = "";
     try {
       const { data: created, error: saveError } = await supabaseClient.functions.invoke("create-order", { body: {
@@ -1944,7 +1772,15 @@
       savedReceiptOrder = order;
       $("#success-order-id").textContent = `Order ID: ${order.orderId}`;
       renderCheckoutReceipt(order.items, "#success-receipt-items", "#success-receipt-total");
-      $("#success-message").textContent = "Your order has been saved. Continue to secure payment to confirm it.";
+      let sheetQueued = true;
+      if (endpoint) {
+        // Apps Script ContentService redirects its response to googleusercontent.com,
+        // which can make a cross-origin fetch look like a failure after the row was
+        // written. sendBeacon queues the same JSON POST without needing to read that
+        // cross-origin response. Apps Script still receives it as e.postData.contents.
+        sheetQueued = navigator.sendBeacon(endpoint, new Blob([JSON.stringify(order)], { type: "text/plain;charset=utf-8" }));
+      }
+      $("#success-message").textContent = sheetQueued ? "Your order is saved. Opening secure Paystack payment now. We will email your tracking number after payment; SMS is sent when notifications are enabled." : "Your order is saved in your account, but the order sheet could not be reached. Opening secure Paystack payment now; you can still track it in your account.";
       $("#checkout-form-view").hidden = true; $("#checkout-success-view").hidden = false;
       keys.forEach(key => cart.delete(key)); saveCart(); renderCart(); $("#order-form").reset();
       setTimeout(loadOrderHistory, 0);
@@ -1952,7 +1788,6 @@
     } catch (err) { status.textContent = err.message || "We couldn’t save that just now. Please try again."; }
     finally { submit.disabled = false; submit.innerHTML = 'Continue to payment <span>↗</span>'; }
   });
-  syncRequiredFields();
   renderCategories(); renderProducts(); renderCart();
   // Informational pages keep the shared app shell for account/cart controls, but
   // don't need a catalog request. Avoid an Apps Script round trip on those pages.

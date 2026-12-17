@@ -20,7 +20,9 @@
     return;
   }
 
-  const client = window.supabase.createClient(config.url, config.publishableKey);
+  const client = window.supabase.createClient(config.url, config.publishableKey, {
+    auth: { detectSessionInUrl: false }
+  });
   const tokenHash = params.get("token_hash");
   const type = params.get("type");
   const authError = params.get("error_description") || params.get("error");
@@ -35,12 +37,22 @@
   }
 
   client.auth.verifyOtp({ token_hash: tokenHash, type: "email" }).then(({ data, error }) => {
-    if (error || !data?.user) {
+    if (error || !data?.user?.id) {
       setState("error", 'This link needs a <em>fresh start.</em>', "We couldn’t use this confirmation link. It may have expired or already been used.", "Return to Trikonic, sign in if your account is active, or create a new account to request another confirmation email.", "!");
       return;
     }
+    try {
+      sessionStorage.setItem("trikonic-confirmed-account", JSON.stringify({
+        id: data.user.id,
+        email: data.user.email || ""
+      }));
+    } catch (_) {
+      // The storefront will ask for an explicit sign-in if tab storage is unavailable.
+    }
+    button.href = "/?confirmation=complete";
+    card.closest(".confirm-shell").querySelector(".confirm-brand").href = button.href;
     history.replaceState(null, "", window.location.pathname);
-    setState("success", 'Your email is <em>confirmed.</em>', "Your Trikonic account is ready. You can now sign in and keep track of your order requests.", "You’re on the official Trikonic Imports site. We will never ask you to send us your password.", "✓");
+    setState("success", 'Your email is <em>confirmed.</em>', "Your Trikonic account is ready. Continue to access the account you just confirmed.", "You’re on the official Trikonic Imports site. We will never ask you to send us your password.", "✓");
   }).catch(() => {
     setState("error", 'This link needs a <em>fresh start.</em>', "We couldn’t use this confirmation link. It may have expired or already been used.", "Return to Trikonic, sign in if your account is active, or create a new account to request another confirmation email.", "!");
   });

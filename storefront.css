@@ -176,6 +176,8 @@
 .catalog-refresh .availability-badge.in-stock { color: #0f5536; background: #e8f6eb; border-color: #a9d1b6; }
 .catalog-refresh .product-card-price { font-size: clamp(14px, 1.55vw, 22px); color: var(--catalog-navy); margin: 0; }
 .catalog-refresh .product-meta .product-shipping { font-size: 12px; font-weight: 650; color: var(--catalog-muted); margin: 4px 0 0; line-height: 1.35; }
+.catalog-refresh .product-meta .fragile-notice, .fragile-notice { color: #8b4a12; font-weight: 600; }
+.fragile-notice a { text-decoration: underline; text-underline-offset: 2px; }
 .catalog-refresh .product-meta .card-description { display: none; }
 .catalog-refresh .product-meta .product-options-hint { color: var(--catalog-muted); font-size: 11px; line-height: 1.35; margin-top: 7px; }
 .catalog-refresh .catalog-message { color: var(--catalog-muted); grid-column: 1 / -1; }

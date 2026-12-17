@@ -74,6 +74,24 @@ function priceFor(product: any, selection: any = {}, includeShipping = false) {
   };
 }
 export async function loadCatalog() {
+  const env = environment();
+  const response = await fetch(`${env.url}/rest/v1/rpc/read_storefront_catalog`, {
+    method: "POST",
+    headers: env.headers,
+    body: "{}",
+    signal: AbortSignal.timeout(10000),
+    cache: "no-store",
+  });
+  if (!response.ok) {
+    throw new RequestError("Could not load the current catalog.", 503);
+  }
+  const products = await response.json();
+  if (Array.isArray(products)) return products;
+  if (products !== null) throw new RequestError("Invalid catalog response.", 503);
+  return await loadLegacyCatalog();
+}
+
+async function loadLegacyCatalog() {
   const endpoint = Deno.env.get("APPS_SCRIPT_ORDER_ENDPOINT") || "";
   if (!endpoint) {
     throw new RequestError(

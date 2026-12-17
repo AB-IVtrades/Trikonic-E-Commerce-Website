@@ -204,7 +204,7 @@
       const items = [];
       for (let start = 0; ; start += 500) {
         const { data, error } = await client.from('catalog_products')
-          .select('id,name,category,listed,currency,price,sale_price,flash_sale')
+          .select('id,name,category,listed,currency,price,sale_price,flash_sale,fragile')
           .order('position').range(start, start + 499);
         if (version !== loadVersion) return;
         if (error) throw new Error('Could not load the catalog.');
@@ -252,6 +252,7 @@
         };
         for (const [name, fieldValue] of Object.entries(values)) field(name).value = fieldValue ?? '';
         field('flashSale').checked = product.flash_sale;
+        field('fragile').checked = product.fragile;
       }
       byId('catalog-editor-title').textContent = product ? 'Edit ' + product.name : 'Add product';
       byId('catalog-save-hidden').textContent = product?.listed ? 'Save & hide' : 'Save as draft';
@@ -280,6 +281,7 @@
       const price = number('price'), sale = number('sale'), shipping = number('shipping');
       const currency = value('currency'), shippingCurrency = value('shippingCurrency');
       const flashSale = field('flashSale').checked;
+      const fragile = field('fragile').checked;
       if (!name || !category || !sku || price == null) throw new Error('Enter a SKU, product name, category and selling price.');
       if (listed && !image) throw new Error('Add a main photo before publishing.');
       if (sale != null && sale >= price) throw new Error('The sale price must be below the selling price.');
@@ -299,6 +301,7 @@
       return {
         id: sku, name, category, listed, currency, price, sale_price: sale, flash_sale: flashSale,
         shipping_fee: shipping, shipping_currency: shippingCurrency,
+        fragile,
         estimated_cost: number('cost'), estimated_cost_currency: value('costCurrency'),
         details: {
           description: value('description'), image, images: photos, specs, availability,
